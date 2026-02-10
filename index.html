@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Chromium</title>
+
+<style>
+* { box-sizing: border-box; margin:0; padding:0; }
+html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family:sans-serif; }
+
+#loginOverlay{
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(circle at 30% 20%, #222, #000);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999;
+}
+
+#loginBox {
+  background: rgba(15, 15, 15, 0.2);
+  border: 1px solid rgba(255,255,255,0.10);
+  backdrop-filter: blur(14px);
+  padding: 32px 28px;
+  border-radius: 14px;
+  width: 320px;
+  max-width: 90%;
+  text-align: center;
+  color: white;
+  box-shadow: 0 18px 60px rgba(0,0,0,0.75);
+}
+
+#loginBox h2 { margin-bottom:20px }
+
+#loginBox input {
+  width:100%;
+  padding:12px;
+  margin-top:12px;
+  font-size:16px;
+  border:none;
+  border-radius:8px;
+  background:rgba(0,0,0,0.4);
+  color:white;
+}
+
+#loginBox input::placeholder { color:#aaa; }
+
+#loginBox button {
+  margin-top:16px;
+  padding:12px;
+  width:62%;
+  font-size:16px;
+  cursor:pointer;
+  border:none;
+  border-radius:8px;
+  background:rgba(0,0,0,0.4);
+  color:white;
+  transition:background 0.2s ease, transform 0.1s ease;
+}
+
+#loginBox button:hover {
+  background:#006edc;
+  transform:translateY(-1px);
+}
+
+#loginError {
+  color:#ff5555;
+  margin-top:12px;
+  display:none;
+  font-size:14px;
+}
+
+#hoverZone {
+  position:fixed;
+  top:0;
+  left:50%;
+  width:620px;
+  height:40px;
+  transform:translateX(-50%);
+  z-index:5;
+}
+
+#bar {
+  position:absolute;
+  top:0;
+  left:50%;
+  transform:translateX(-50%) translateY(-100%);
+  width:620px;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:10px;
+  z-index:6;
+  background: rgba(17,17,17,0.2);
+  backdrop-filter: blur(14px);
+  border-radius:14px;
+  box-shadow:
+    0 10px 30px rgba(0,0,0,0.6),
+    inset 0 0 0 1px rgba(255,255,255,0.05);
+  opacity:0;
+  pointer-events:none;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
+}
+
+#hoverZone:hover + #bar,
+#bar:hover {
+  opacity:1;
+  pointer-events:auto;
+  transform:translateX(-50%) translateY(10px);
+}
+
+#bar button,
+#bar input,
+#bar select {
+  font-size:14px;
+  height:32px;
+  border-radius:8px;
+  border:none;
+  outline:none;
+}
+
+#bar button {
+  padding:0 10px;
+  background:rgba(255,255,255,0.08);
+  color:white;
+  cursor:pointer;
+  transition:background 0.15s ease, transform 0.1s ease;
+}
+
+#bar button:hover {
+  background:rgba(255,255,255,0.18);
+  transform:translateY(-1px);
+}
+
+#url {
+  flex:1;
+  padding:0 10px;
+  background:rgba(0,0,0,0.4);
+  color:white;
+}
+
+#url::placeholder { color:rgba(255,255,255,0.5); }
+
+#bookmarksDropdown {
+  width:160px;
+  padding:0 8px;
+  background:rgba(0,0,0,0.4);
+  color:white;
+  appearance:none;
+  cursor:pointer;
+  text-align:center;
+}
+
+#bookmarksDropdown option {
+  background:#111;
+  color:white;
+}
+
+#screen { display:none; }
+</style>
+</head>
+
+<body>
+
+<div id="loginOverlay">
+  <div id="loginBox">
+    <h2>Login</h2>
+    <input id="username" placeholder="Enter username">
+    <input id="password" type="password" placeholder="Enter password">
+    <button id="loginBtn">Enter</button>
+    <p id="loginError"></p>
+  </div>
+</div>
+
+<div id="hoverZone"></div>
+<div id="bar">
+  <button id="back">◀</button>
+  <button id="forward">▶</button>
+  <input id="url" placeholder="Search or type a URL">
+  <button id="go">Go</button>
+  <button id="bookmarkBtn">☆</button>
+  <select id="bookmarksDropdown">
+    <option disabled selected>Bookmarks</option>
+  </select>
+</div>
+
+<canvas id="screen"></canvas>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+
+const canvas = document.getElementById("screen");
+const ctx = canvas.getContext("2d");
+
+const overlay = document.getElementById("loginOverlay");
+const usernameInput = document.getElementById("username");
+const passwordInput = document.getElementById("password");
+const loginBtn = document.getElementById("loginBtn");
+const loginError = document.getElementById("loginError");
+
+const urlInput = document.getElementById("url");
+const backBtn = document.getElementById("back");
+const forwardBtn = document.getElementById("forward");
+const goBtn = document.getElementById("go");
+const bookmarkBtn = document.getElementById("bookmarkBtn");
+const bookmarksDropdown = document.getElementById("bookmarksDropdown");
+
+let focused = false;
+let loggedIn = false;
+let currentUser = "";
+let currentUrl = "";
+let bookmarks = [];
+
+function showLogin(message = "") {
+  loggedIn = false;
+  currentUser = "";
+  overlay.style.display = "flex";
+  canvas.style.display = "none";
+  usernameInput.value = "";
+  passwordInput.value = "";
+  loginError.textContent = message;
+  loginError.style.display = message ? "block" : "none";
+}
+
+function startSession(user) {
+  loggedIn = true;
+  currentUser = user;
+  overlay.style.display = "none";
+  canvas.style.display = "block";
+  const clientSize = { width: window.innerWidth, height: window.innerHeight };
+  socket.emit("clientViewport", clientSize);
+  socket.emit("initUser", currentUser);
+  socket.emit("resize", clientSize);
+}
+
+async function tryLogin() {
+  const user = usernameInput.value.trim();
+  const pass = passwordInput.value;
+
+  if (!user && !pass) {
+    startSession("guest");
+    return;
+  }
+
+  if (!user || !pass) {
+    showLogin("Enter both fields, or leave both blank for guest");
+    return;
+  }
+
+  try {
+    const res = await fetch("/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: user, password: pass })
+    });
+
+    const data = await res.json();
+    if (!data.success) {
+      showLogin(data.message || "Login failed");
+      return;
+    }
+
+    startSession(data.username);
+  } catch {
+    showLogin("Server error");
+  }
+}
+
+loginBtn.onclick = tryLogin;
+usernameInput.addEventListener("keydown", e => e.key === "Enter" && tryLogin());
+passwordInput.addEventListener("keydown", e => e.key === "Enter" && tryLogin());
+
+overlay.style.display = "flex";
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  if (loggedIn) socket.emit("resize", { width: canvas.width, height: canvas.height });
+}
+window.addEventListener("resize", resize);
+resize();
+
+socket.on("frame", b64 => {
+  if (!loggedIn) return;
+  const img = new Image();
+  img.src = "data:image/jpeg;base64," + b64;
+  img.onload = () => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  };
+});
+
+function mapPoint(e) {
+  return { x: Math.round(e.offsetX), y: Math.round(e.offsetY) };
+}
+
+canvas.addEventListener("mouseenter", () => focused = true);
+canvas.addEventListener("mouseleave", () => focused = false);
+
+canvas.addEventListener("mousemove", e => loggedIn && socket.emit("mousemove", mapPoint(e)));
+canvas.addEventListener("mousedown", e => loggedIn && socket.emit("mousedown", { ...mapPoint(e), button: e.button }));
+canvas.addEventListener("mouseup", e => loggedIn && socket.emit("mouseup", { ...mapPoint(e), button: e.button }));
+
+canvas.addEventListener("wheel", e => {
+  if (loggedIn) {
+    socket.emit("wheel", { deltaX: e.deltaX, deltaY: e.deltaY });
+    e.preventDefault();
+  }
+}, { passive: false });
+
+document.addEventListener("keydown", e => {
+  if (focused && loggedIn) {
+    socket.emit("keyDown", { key: e.key, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey });
+    e.preventDefault();
+  }
+});
+
+document.addEventListener("keyup", e => {
+  if (focused && loggedIn) {
+    socket.emit("keyUp", { key: e.key });
+    e.preventDefault();
+  }
+});
+
+function normalizeInput(input) {
+  const value = input.trim();
+  if (!value) return null;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (
+    /^[\w-]+\.[a-z]{2,}/i.test(value) ||
+    /^localhost(:\d+)?$/i.test(value) ||
+    /^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(value)
+  ) return "https://" + value;
+  return "https://www.google.com/search?q=" + encodeURIComponent(value);
+}
+
+goBtn.onclick = () => loggedIn && normalizeInput(urlInput.value) && socket.emit("navigate", normalizeInput(urlInput.value));
+backBtn.onclick = () => loggedIn && socket.emit("back");
+forwardBtn.onclick = () => loggedIn && socket.emit("forward");
+
+urlInput.addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    goBtn.click();
+  }
+});
+
+function renderBookmarks() {
+  bookmarksDropdown.innerHTML = `<option disabled selected>Bookmarks</option>`;
+  for (const fullUrl of bookmarks) {
+    let displayUrl;
+    try { displayUrl = new URL(fullUrl).hostname; } catch { displayUrl = fullUrl; }
+    const opt = document.createElement("option");
+    opt.value = fullUrl;
+    opt.textContent = displayUrl;
+    opt.title = fullUrl;
+    bookmarksDropdown.appendChild(opt);
+  }
+  const isGuest = currentUser === "guest" || String(currentUser).startsWith("guest");
+  bookmarkBtn.disabled = isGuest;
+  bookmarkBtn.style.opacity = isGuest ? 0.5 : 1;
+  bookmarkBtn.style.pointerEvents = isGuest ? "none" : "auto";
+  bookmarksDropdown.disabled = isGuest;
+  bookmarksDropdown.style.opacity = isGuest ? 0.5 : 1;
+  bookmarksDropdown.style.pointerEvents = isGuest ? "none" : "auto";
+  bookmarkBtn.textContent = currentUrl && bookmarks.includes(currentUrl) ? "★" : "☆";
+}
+
+bookmarkBtn.onclick = () => {
+  if (!currentUrl || currentUser === "guest") return;
+  bookmarks.includes(currentUrl)
+    ? bookmarks = bookmarks.filter(u => u !== currentUrl)
+    : bookmarks.push(currentUrl);
+  renderBookmarks();
+  socket.emit("saveBookmarks", bookmarks);
+};
+
+bookmarksDropdown.onchange = () => loggedIn && bookmarksDropdown.value && socket.emit("navigate", bookmarksDropdown.value);
+
+socket.on("loadBookmarks", b => {
+  bookmarks = Array.isArray(b) ? b : [];
+  renderBookmarks();
+});
+
+socket.on("pageUrl", url => {
+  currentUrl = url || "";
+  renderBookmarks();
+});
+
+socket.on("forceLogout", () => showLogin("You have been logged out"));
+</script>
+
+</body>
+</html>
