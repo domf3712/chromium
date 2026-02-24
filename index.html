@@ -76,7 +76,7 @@ html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family
   top:0;
   left:50%;
   width:620px;
-  height:40px;
+  height:20px;
   transform:translateX(-50%);
   z-index:5;
 }
@@ -168,8 +168,8 @@ html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family
 <div id="loginOverlay">
   <div id="loginBox">
     <h2>Login</h2>
-    <input id="username" placeholder="Enter username">
-    <input id="password" type="password" placeholder="Enter password">
+    <input id="username" placeholder="Enter username" autocomplete="username">
+    <input id="password" type="password" placeholder="Enter password" autocomplete="current-password">
     <button id="loginBtn">Enter</button>
     <p id="loginError"></p>
   </div>
@@ -179,6 +179,9 @@ html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family
 <div id="bar">
   <button id="back">◀</button>
   <button id="forward">▶</button>
+
+  <button id="reload" title="Reload">⟳</button>
+
   <input id="url" placeholder="Search or type a URL">
   <button id="go">Go</button>
   <button id="bookmarkBtn">☆</button>
@@ -188,6 +191,9 @@ html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family
 </div>
 
 <canvas id="screen"></canvas>
+
+<textarea id="clipHelper"
+  style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;"></textarea>
 
 <script src="/socket.io/socket.io.js"></script>
 <script>
@@ -206,34 +212,45 @@ const urlInput = document.getElementById("url");
 const backBtn = document.getElementById("back");
 const forwardBtn = document.getElementById("forward");
 const goBtn = document.getElementById("go");
+const reloadBtn = document.getElementById("reload"); // added
+
+const clipHelper = document.getElementById("clipHelper"); // added
+
 const bookmarkBtn = document.getElementById("bookmarkBtn");
 const bookmarksDropdown = document.getElementById("bookmarksDropdown");
 
 let focused = false;
 let loggedIn = false;
+
 let currentUser = "";
+let sessionToken = "";
+
 let currentUrl = "";
 let bookmarks = [];
 
 function showLogin(message = "") {
   loggedIn = false;
   currentUser = "";
+  sessionToken = "";
+
   overlay.style.display = "flex";
   canvas.style.display = "none";
-  usernameInput.value = "";
-  passwordInput.value = "";
+
   loginError.textContent = message;
   loginError.style.display = message ? "block" : "none";
 }
 
-function startSession(user) {
+function startSession(username, token) {
   loggedIn = true;
-  currentUser = user;
+  currentUser = username;
+  sessionToken = token;
+
   overlay.style.display = "none";
   canvas.style.display = "block";
+
   const clientSize = { width: window.innerWidth, height: window.innerHeight };
   socket.emit("clientViewport", clientSize);
-  socket.emit("initUser", currentUser);
+  socket.emit("initUser", { username: currentUser, token: sessionToken });
   socket.emit("resize", clientSize);
 }
 
@@ -241,13 +258,8 @@ async function tryLogin() {
   const user = usernameInput.value.trim();
   const pass = passwordInput.value;
 
-  if (!user && !pass) {
-    startSession("guest");
-    return;
-  }
-
   if (!user || !pass) {
-    showLogin("Enter both fields, or leave both blank for guest");
+    showLogin("Enter username and password");
     return;
   }
 
@@ -258,13 +270,13 @@ async function tryLogin() {
       body: JSON.stringify({ username: user, password: pass })
     });
 
-    const data = await res.json();
-    if (!data.success) {
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
       showLogin(data.message || "Login failed");
       return;
     }
 
-    startSession(data.username);
+    startSession(data.username, data.token);
   } catch {
     showLogin("Server error");
   }
@@ -312,11 +324,78 @@ canvas.addEventListener("wheel", e => {
   }
 }, { passive: false });
 
-document.addEventListener("keydown", e => {
-  if (focused && loggedIn) {
-    socket.emit("keyDown", { key: e.key, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey });
+async function readLocalClipboardTextBestEffort() {
+  try {
+    if (navigator.clipboard?.readText) {
+      const t = await navigator.clipboard.readText();
+      if (typeof t === "string") return t;
+    }
+  } catch {}
+
+  return await new Promise((resolve) => {
+    clipHelper.value = "";
+    clipHelper.focus();
+
+    const finish = () => {
+      try { clipHelper.removeEventListener("paste", onPaste); } catch {}
+      resolve(clipHelper.value || "");
+    };
+
+    const onPaste = () => setTimeout(finish, 0);
+    clipHelper.addEventListener("paste", onPaste, { once: true });
+
+    setTimeout(finish, 700);
+  });
+}
+
+async function writeLocalClipboardTextBestEffort(text) {
+  const s = String(text ?? "");
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(s);
+      return true;
+    }
+  } catch {}
+
+  clipHelper.value = s;
+  clipHelper.focus();
+  clipHelper.select();
+  return false;
+}
+
+document.addEventListener("keydown", async (e) => {
+  if (!focused || !loggedIn) return;
+
+  const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+
+  // Clipboard: paste (client -> remote)
+  if (mod && (e.key === "v" || e.key === "V")) {
     e.preventDefault();
+    const text = await readLocalClipboardTextBestEffort();
+    socket.emit("pasteText", { text });
+    return;
   }
+
+  // Clipboard: copy (remote -> client)
+  if (mod && (e.key === "c" || e.key === "C")) {
+    e.preventDefault();
+    socket.emit("copyRequest");
+    // still send key so site handlers run
+    socket.emit("keyDown", { key: "c", ctrl: !isMac, shift: e.shiftKey, alt: e.altKey, meta: isMac });
+    return;
+  }
+
+  // Clipboard: cut (remote -> client)
+  if (mod && (e.key === "x" || e.key === "X")) {
+    e.preventDefault();
+    socket.emit("cutRequest");
+    socket.emit("keyDown", { key: "x", ctrl: !isMac, shift: e.shiftKey, alt: e.altKey, meta: isMac });
+    return;
+  }
+
+  socket.emit("keyDown", { key: e.key, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey });
+  e.preventDefault();
 });
 
 document.addEventListener("keyup", e => {
@@ -338,15 +417,25 @@ function normalizeInput(input) {
   return "https://www.google.com/search?q=" + encodeURIComponent(value);
 }
 
-goBtn.onclick = () => loggedIn && normalizeInput(urlInput.value) && socket.emit("navigate", normalizeInput(urlInput.value));
+goBtn.onclick = () => {
+  if (!loggedIn) return;
+  const u = normalizeInput(urlInput.value);
+  if (u) socket.emit("navigate", u);
+};
 backBtn.onclick = () => loggedIn && socket.emit("back");
 forwardBtn.onclick = () => loggedIn && socket.emit("forward");
+reloadBtn.onclick = () => loggedIn && socket.emit("reload"); // added
 
 urlInput.addEventListener("keydown", e => {
   if (e.key === "Enter") {
     e.preventDefault();
     goBtn.click();
   }
+});
+
+// Receive clipboard text from server
+socket.on("clipboardText", async (text) => {
+  await writeLocalClipboardTextBestEffort(text);
 });
 
 function renderBookmarks() {
@@ -360,18 +449,11 @@ function renderBookmarks() {
     opt.title = fullUrl;
     bookmarksDropdown.appendChild(opt);
   }
-  const isGuest = currentUser === "guest" || String(currentUser).startsWith("guest");
-  bookmarkBtn.disabled = isGuest;
-  bookmarkBtn.style.opacity = isGuest ? 0.5 : 1;
-  bookmarkBtn.style.pointerEvents = isGuest ? "none" : "auto";
-  bookmarksDropdown.disabled = isGuest;
-  bookmarksDropdown.style.opacity = isGuest ? 0.5 : 1;
-  bookmarksDropdown.style.pointerEvents = isGuest ? "none" : "auto";
   bookmarkBtn.textContent = currentUrl && bookmarks.includes(currentUrl) ? "★" : "☆";
 }
 
 bookmarkBtn.onclick = () => {
-  if (!currentUrl || currentUser === "guest") return;
+  if (!currentUrl) return;
   bookmarks.includes(currentUrl)
     ? bookmarks = bookmarks.filter(u => u !== currentUrl)
     : bookmarks.push(currentUrl);
@@ -379,7 +461,10 @@ bookmarkBtn.onclick = () => {
   socket.emit("saveBookmarks", bookmarks);
 };
 
-bookmarksDropdown.onchange = () => loggedIn && bookmarksDropdown.value && socket.emit("navigate", bookmarksDropdown.value);
+bookmarksDropdown.onchange = () => {
+  if (!loggedIn) return;
+  if (bookmarksDropdown.value) socket.emit("navigate", bookmarksDropdown.value);
+};
 
 socket.on("loadBookmarks", b => {
   bookmarks = Array.isArray(b) ? b : [];
@@ -389,6 +474,10 @@ socket.on("loadBookmarks", b => {
 socket.on("pageUrl", url => {
   currentUrl = url || "";
   renderBookmarks();
+});
+
+socket.on("loginError", msg => {
+  showLogin(msg || "Login failed");
 });
 
 socket.on("forceLogout", () => showLogin("You have been logged out"));

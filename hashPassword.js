@@ -3,12 +3,7 @@ const prompt = require("prompt-sync")({ sigint: true });
 const fs = require("fs");
 const path = require("path");
 
-const USERS_DIR = path.join(__dirname, "users");
-const USERS_FILE = path.join(USERS_DIR, "users.json");
-
-if (!fs.existsSync(USERS_DIR)) {
-  fs.mkdirSync(USERS_DIR, { recursive: true });
-}
+const USERS_FILE = path.join(__dirname, "users.json");
 
 let users = {};
 if (fs.existsSync(USERS_FILE)) {
@@ -19,7 +14,7 @@ if (fs.existsSync(USERS_FILE)) {
     process.exit(1);
   }
 } else {
-  fs.writeFileSync(USERS_FILE, JSON.stringify({}, null, 2));
+  fs.writeFileSync(USERS_FILE, JSON.stringify({}, null, 2), "utf8");
 }
 
 const username = prompt("Enter username: ").trim();
@@ -39,12 +34,13 @@ if (!password) {
   process.exit(1);
 }
 
-bcrypt.hash(password, 10)
-  .then(hash => {
+bcrypt
+  .hash(password, 10)
+  .then((hash) => {
     users[username] = hash;
     fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), "utf8");
     console.log(`\nUser "${username}" added successfully`);
   })
-  .catch(err => {
+  .catch((err) => {
     console.error("Failed to create user:", err);
   });
